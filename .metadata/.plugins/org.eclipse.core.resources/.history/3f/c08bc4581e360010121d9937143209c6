@@ -1,0 +1,426 @@
+
+package com.arrow.gc.recruitrak.service.impl;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import com.arrow.gc.recruitrak.constants.Constants;
+import com.arrow.gc.recruitrak.dao.ArtJobRequestDao;
+import com.arrow.gc.recruitrak.dao.ArtUserDao;
+import com.arrow.gc.recruitrak.dao.RoundsDao;
+import com.arrow.gc.recruitrak.dao.SkillsToCheckDao;
+import com.arrow.gc.recruitrak.dao.SuggestedPanelDao;
+import com.arrow.gc.recruitrak.entity.ArtJobRequestEntity;
+import com.arrow.gc.recruitrak.entity.ArtUserEntity;
+import com.arrow.gc.recruitrak.entity.RoundsEntity;
+import com.arrow.gc.recruitrak.entity.SkillsToCheckEntity;
+import com.arrow.gc.recruitrak.entity.SuggestedPanelEntity;
+import com.arrow.gc.recruitrak.model.ArtJobRequest;
+import com.arrow.gc.recruitrak.model.Attachments;
+import com.arrow.gc.recruitrak.service.ArtJobRequestService;
+import com.arrow.gc.recruitrak.service.ArtUserRoleService;
+import com.arrow.gc.recruitrak.service.ArtUserService;
+import com.arrow.gc.recruitrak.util.DateTimeUtils;
+import com.arrow.gc.recruitrak.util.PaginationUtils;
+
+@Service
+
+public class ArtJobRequestServiceImpl implements ArtJobRequestService {
+
+    private static final Logger logger = LoggerFactory.getLogger(ArtJobRequestServiceImpl.class);
+
+    @Value("${file.attachment.path}")
+    private String fileAttachmentPath;
+
+    private final ArtJobRequestDao artJobRequestDao;
+    private final ArtUserDao artUserDao;
+    private final ArtUserRoleService artUserRoleService;
+    private final ArtUserService artUserService;
+    private final RoundsDao roundsDao;
+    private final SkillsToCheckDao skillsToCheckDao;
+    private final SuggestedPanelDao suggestedPanelDao;
+    
+
+
+    public ArtJobRequestServiceImpl(ArtJobRequestDao artJobRequestDao, ArtUserDao artUserDao, ArtUserRoleService artUserRoleService,ArtUserService artUserService, RoundsDao roundsDao, SkillsToCheckDao skillsToCheckDao, SuggestedPanelDao suggestedPanelDao) {
+        this.artJobRequestDao = artJobRequestDao;
+        this.artUserDao = artUserDao;
+        this.artUserRoleService = artUserRoleService;
+        this.artUserService = artUserService;
+        this.roundsDao = roundsDao;
+        this.skillsToCheckDao = skillsToCheckDao;
+        this.suggestedPanelDao = suggestedPanelDao;
+    }
+
+    @Override
+
+    public Long save(ArtJobRequest artJobRequest, MultipartFile jobDescriptionFile, String globalId) {
+        List<String> roles = artUserRoleService.retrieveRolesByGlobalId(globalId);
+        
+        String relevantRole = determineRelevantRole(roles);
+
+        ArtJobRequestEntity entity = populateJobRequestEntity(artJobRequest, globalId, relevantRole);
+
+        ArtJobRequestEntity savedEntity = artJobRequestDao.save(entity);
+        
+
+        if (jobDescriptionFile != null && !jobDescriptionFile.isEmpty()) {
+            handleFileUpload(jobDescriptionFile, savedEntity, globalId);
+        }
+//        create new round entity and skills panel members
+        
+        
+        return entity.getRequestId();
+        
+    }
+
+    private String determineRelevantRole(List<String> roles) {
+        for (String role : roles) {
+            if (role.equalsIgnoreCase("HR") || role.equalsIgnoreCase("Manager")) {
+                return role;
+            }
+        }
+        return null;
+    }
+
+    private ArtJobRequestEntity populateJobRequestEntity(ArtJobRequest artJobRequest, String globalId, String relevantRole) {
+        if (relevantRole == null) {
+            logger.warn("No suitable role found to create job request. GlobalId: {}", globalId);
+            throw new IllegalArgumentException("User must have either HR or Manager role to set job request.");
+        }
+        Long departmentId = artUserService.getDepartmentIdByGlobalId(globalId);
+
+        ArtJobRequestEntity entity = new ArtJobRequestEntity();
+        entity.setJobTitle(artJobRequest.getJobTitle());
+        entity.setJobGrade(artJobRequest.getJobGrade());
+        entity.setYearsOfExperience(artJobRequest.getYearsOfExperience());
+        entity.setJobDescription(artJobRequest.getJobDescription());
+        entity.setRequestedDepartmetId(departmentId);
+     
+        if (relevantRole.equalsIgnoreCase("HR")) {
+            entity.setStatus("In-Process");
+        } else if (relevantRole.equalsIgnoreCase("Manager")) {
+            entity.setStatus("Submitted");
+        }
+
+        entity.setSubmittedBy(globalId);
+        LocalDateTime currentUtcDateTime = DateTimeUtils.getCurrentUtcDateTime();
+        entity.setSubmissionDate(currentUtcDateTime);
+        entity.setUpdatedBy(globalId);
+        entity.setUpdatedDateTime(currentUtcDateTime);
+
+        return entity;
+    }
+
+    private void handleFileUpload(MultipartFile jobDescriptionFile, ArtJobRequestEntity savedEntity, String globalId) {
+        logger.debug("Checking file format...");
+        if (!isValidJobDescriptionFile(jobDescriptionFile)) {
+            String errorMsg = "Invalid file format. Only PDF, DOC, DOCX, TXT, and MD files are allowed.";
+            logger.error(errorMsg);
+            throw new IllegalArgumentException(errorMsg);
+        }
+
+        try {
+            String fullFilePath = saveJobDescriptionFile(jobDescriptionFile, savedEntity.getRequestId(), globalId);
+            savedEntity.setFileAttachmentPath(fullFilePath);
+            artJobRequestDao.save(savedEntity);
+        } catch (IOException e) {
+            logger.error("Error saving job description file for request ID {}: {}", savedEntity.getRequestId(), e.getMessage(), e);
+            throw new RuntimeException("Failed to save job description file.", e);
+        }
+    }
+
+    private boolean isValidJobDescriptionFile(MultipartFile jobDescriptionFile) {
+        String[] allowedExtensions = {"pdf", "doc", "docx", "txt", "md"};
+        String fileName = jobDescriptionFile.getOriginalFilename();
+        logger.debug("File name: {}", fileName);
+        if (fileName != null && fileName.contains(".")) {
+            String fileExtension = fileName.substring(fileName.lastIndexOf(".") + 1).toLowerCase();
+            logger.debug("File extension: {}", fileExtension);
+            return Arrays.asList(allowedExtensions).contains(fileExtension);
+        }
+        return false;
+    }
+
+    private String saveJobDescriptionFile(MultipartFile file, Long requestId, String globalId) throws IOException {
+        
+    	 logger.info("Saving Job Description File for requestId ID: {}", requestId);
+       
+        String fileName = file.getOriginalFilename();
+
+        String directory = fileAttachmentPath + File.separator + requestId;
+        
+        try {
+            Path dirPath = Paths.get(directory);
+            if (!Files.exists(dirPath)) {
+                Files.createDirectories(dirPath);
+            }
+
+            Path filePath = dirPath.resolve(fileName);
+            file.transferTo(filePath.toFile());
+            return filePath.toString();
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to store file", e);
+        }
+
+    }
+
+    @Override
+    
+
+@Transactional(readOnly = true)
+public Page<ArtJobRequestEntity> getAllJobRequests(int pageSize, int pageNumber) {
+    Pageable pageable = PaginationUtils.createPageable(pageSize, pageNumber, "submissionDate");
+    return artJobRequestDao.findAll(pageable); // Return Page object directly
+
+}
+
+
+    @Override
+
+    @Transactional(readOnly = true)
+    public Page<ArtJobRequestEntity> getJobRequestsByGlobalId(String globalId, int pageSize, int pageNumber) {
+        try {
+            Pageable paging = PaginationUtils.createPageable(pageSize, pageNumber, "submissionDate");
+            logger.debug("Fetching job requests for globalId: '{}', page: {}, size: {}", globalId, pageNumber, pageSize);
+            Page<ArtJobRequestEntity> jobRequests = artJobRequestDao.findBySubmittedBy(globalId, paging);
+            if (jobRequests == null || jobRequests.isEmpty()) {
+                logger.warn("No job requests found for globalId: '{}'", globalId);
+            } else {
+                logger.debug("Found {} job requests for globalId: '{}'", jobRequests.getSize(), globalId);
+            }
+            return jobRequests;
+        } catch (Exception ex) {
+            logger.error("Exception in getJobRequestsByGlobalId: {}", ex.getMessage(), ex);
+            throw new RuntimeException("Error fetching job requests by globalId", ex);
+        }
+    }
+
+    @Override
+
+    public Attachments downloadAttachment(Long requestId) throws IOException {
+        Optional<ArtJobRequestEntity> optionalArtJobRequestEntity = artJobRequestDao.findById(requestId);
+        Attachments attachments = new Attachments();
+
+        if (optionalArtJobRequestEntity.isPresent()) {
+            ArtJobRequestEntity artJobRequestEntity = optionalArtJobRequestEntity.get();
+            if (artJobRequestEntity.getFileAttachmentPath() != null) {
+                File file = new File(artJobRequestEntity.getFileAttachmentPath());
+                if (file.exists()) {
+                    try (InputStream inputStream = new FileInputStream(file)) {
+                        byte[] fileBytes = inputStream.readAllBytes();
+                        ByteArrayInputStream arrayInputStream = new ByteArrayInputStream(fileBytes);
+
+                        String mimeType = Files.probeContentType(file.toPath());
+                        String newFilename = file.getName();
+
+                        attachments.setFileName(newFilename);
+                        attachments.setFileContent(arrayInputStream);
+                        attachments.setMimeType(mimeType);
+                    }
+                } else {
+                    attachments.setFileName(Constants.FAILURE);
+                    attachments.setFileContent(null);
+                }
+            } else {
+                attachments.setFileName(Constants.FAILURE);
+                attachments.setFileContent(null);
+            }
+        } else {
+            attachments.setFileName(Constants.FAILURE);
+            attachments.setFileContent(null);
+        }
+
+        return attachments;
+    }
+
+    @Override
+    
+    @Transactional(readOnly = true)
+    public Optional<Map<String, Object>> getJobRequestById(Long requestId) {
+        try {
+            logger.debug("Fetching job request with requestId: {}", requestId);
+            
+            Optional<ArtJobRequestEntity> jobRequestOptional = artJobRequestDao.findById(requestId);
+            Optional<SkillsToCheckEntity> skillsOptional = skillsToCheckDao.findById(requestId);
+            Optional<SuggestedPanelEntity> panelOptional = suggestedPanelDao.findById(requestId);
+            Optional<RoundsEntity> roundsOptional = roundsDao.findById(requestId);
+            
+            
+            if (jobRequestOptional.isPresent()) {
+                ArtJobRequestEntity jobRequest = jobRequestOptional.get();
+                SkillsToCheckEntity skills = skillsOptional.get();
+                SuggestedPanelEntity panel = panelOptional.get();
+                RoundsEntity rounds = roundsOptional.get();
+                
+                
+                // Fetch user details dynamically using submitted_by (globalId)
+//                Optional<ArtUserEntity> userOptional = artUserDao.findUserByGlobalId(jobRequest.getSubmittedBy());
+//                String submittedByName = userOptional.map(user -> user.getFirstName() + " " + user.getLastName()).orElse("Unknown User");
+
+                // Prepare a response map with job request details and the user's name
+
+                Map<String, Object> responseData = new HashMap<>();
+                responseData.put("requestId", jobRequest.getRequestId());
+                responseData.put("jobTitle", jobRequest.getJobTitle());
+                responseData.put("submittedBy", jobRequest.getSubmittedBy()); // Dynamically fetched name
+                responseData.put("jobGrade", jobRequest.getJobGrade());
+                responseData.put("jobDescription", jobRequest.getJobDescription());
+                responseData.put("status", jobRequest.getStatus());
+                responseData.put("yearsOfExperience", jobRequest.getYearsOfExperience());
+                responseData.put("primarySkills", skills.getPrimarySkills());
+                responseData.put("secondarySkills", skills.getSecondarySkills());
+                responseData.put("panelMembers", panel.getEmailId());
+                responseData.put("rounds", rounds.getRoundType());
+                return Optional.of(responseData);
+            }
+
+            return Optional.empty();
+        } catch (Exception ex) {
+            logger.error("Exception in getJobRequestById: {}", ex.getMessage(), ex);
+            throw new RuntimeException("Error fetching job request by requestId", ex);
+        }
+    }
+
+
+
+
+
+    @Override
+
+    public Optional<ArtJobRequestEntity> updateStatus(Long requestId, String status, String globalId) {
+        List<String> userRoles = artUserRoleService.retrieveRolesByGlobalId(globalId);
+        boolean isHR = userRoles.stream().anyMatch(role -> "HR".equalsIgnoreCase(role));
+
+        if (!isHR) {
+            logger.warn("User with globalId '{}' attempted to update status without HR role.", globalId);
+            throw new IllegalArgumentException("Only users with the HR role can update the job request status.");
+        }
+
+        Optional<ArtJobRequestEntity> jobRequestOptional = artJobRequestDao.findById(requestId);
+        if (jobRequestOptional.isPresent()) {
+            ArtJobRequestEntity jobRequest = jobRequestOptional.get();
+            jobRequest.setStatus(status);
+            jobRequest.setUpdatedBy(globalId);
+            jobRequest.setUpdatedDateTime(DateTimeUtils.getCurrentUtcDateTime());
+
+            artJobRequestDao.save(jobRequest);
+            return Optional.of(jobRequest);
+        }
+
+        return Optional.empty();
+    }
+    
+
+
+@Override
+
+@Transactional
+
+public boolean updateJobRequest(
+        Long requestId,
+        ArtJobRequest updatedJobRequest,
+        MultipartFile jobDescriptionFile,
+        String globalId) {
+
+    logger.info("Starting update process for job request ID: {}", requestId);
+
+    // Validate user role
+
+    List<String> userRoles = artUserRoleService.retrieveRolesByGlobalId(globalId);
+    boolean isHR = userRoles.stream().anyMatch(role -> "HR".equalsIgnoreCase(role));
+    boolean isManager = userRoles.stream().anyMatch(role -> "Manager".equalsIgnoreCase(role));
+
+    if (!isHR && !isManager) {
+        logger.warn("User with globalId '{}' attempted to update a job request without permission.", globalId);
+        throw new IllegalArgumentException("You do not have the necessary permissions to update a job request.");
+    }
+
+    // Fetch the existing job request
+
+    Optional<ArtJobRequestEntity> jobRequestOptional = artJobRequestDao.findById(requestId);
+    if (jobRequestOptional.isEmpty()) {
+        logger.warn("Job request with ID {} not found.", requestId);
+        return false;
+    }
+
+    ArtJobRequestEntity existingJobRequest = jobRequestOptional.get();
+
+    // Ensure managers can only update their own job requests
+
+    if (isManager && !existingJobRequest.getSubmittedBy().equals(globalId)) {
+        logger.warn("Access denied for user with globalId '{}' on job request ID {}.", globalId, requestId);
+        throw new IllegalArgumentException("You do not have the necessary permissions to update this job request.");
+    }
+
+    // Update fields of the job request
+
+    existingJobRequest.setJobTitle(updatedJobRequest.getJobTitle());
+    existingJobRequest.setJobGrade(updatedJobRequest.getJobGrade());
+    existingJobRequest.setYearsOfExperience(updatedJobRequest.getYearsOfExperience());
+    existingJobRequest.setJobDescription(updatedJobRequest.getJobDescription());
+    existingJobRequest.setUpdatedBy(globalId);
+    existingJobRequest.setUpdatedDateTime(DateTimeUtils.getCurrentUtcDateTime());
+
+    String existingFilePath = existingJobRequest.getFileAttachmentPath();
+
+    if (existingFilePath != null) {
+        File existingFile = new File(existingFilePath);
+        if (existingFile.exists()) {
+            if (existingFile.delete()) {
+                logger.info("Deleted existing file: {}", existingFilePath);
+            } else {
+                logger.warn("Failed to delete existing file: {}", existingFilePath);
+                throw new RuntimeException("Failed to delete existing job description file.");
+            }
+        }
+    }
+    
+
+    if (jobDescriptionFile != null && !jobDescriptionFile.isEmpty()) {
+        
+
+        // Save the new file and update the path
+
+        try {
+            String fullFilePath = saveJobDescriptionFile(jobDescriptionFile, requestId, globalId);
+            existingJobRequest.setFileAttachmentPath(fullFilePath);
+        } catch (IOException e) {
+            logger.error("Error saving new job description file for request ID {}: {}", requestId, e.getMessage(), e);
+            throw new RuntimeException("Failed to save job description file.", e);
+        }
+    }
+
+    // Save the updated job request
+
+    artJobRequestDao.save(existingJobRequest);
+
+    logger.info("Successfully updated job request ID: {}", requestId);
+    return true;
+}
+
+
+
+
+}

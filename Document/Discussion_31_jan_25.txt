@@ -1,0 +1,64 @@
+Manager - 
+* Raise a request
+* Job title, job description, job grade, File attachment, Description, No of years of experience
+* Tags for the skills (resume tags)
+* Request lands in the HR screen to accept/cancel
+* Save for later
+
+Head_Of_Manager:
+Approval for raising the job request to the HR
+ 
+HR:
+* Status Management (Comments)
+
+HR:
+* Approval from L1, L2; Accepting the manager request or cancelling; comments on top of the request, Uploading the profiles with the required details (resume, etc.)
+
+* Matching the resume tags with managers JR request tags. (match percentage of resume)
+
+* Reordering of the lineup candidates
+* Notification for the managers to review the resumes.
+* Approved by the manager once reviewed and suggest the panel members for the interview.
+* Notified to the HR 
+
+HR: (Round 01 interview)
+* Schedule the interview (copies of the interview schedule should be sent to the managers)
+* Calendar to schedule interview 
+[try generating the teams meeting link, meeting id and the passcode of the meeting]
+[Sending the meeting links to the panel member as well as the HR]
+
+Panel members:
+* Feedback form (Description, Rating format[communication, tech, etc.], standard question[current status], salary expectation)
+
+Manager:
+* Request for one more interview 
+
+HR and Manager:
+* {In-progress, approved, reviewed, scheduled interview, shortlisted}
+
+HR:
+* Add one more interview if the panel member requests from the calendar
+* Adding HR Rounds
+* Offered jobs 
+
+Phase 02 Enhancements:
+* Vendor integration
+* Candidate Registration 
+* Apprentice test integration
+* Video interviewing within the portal
+* Eye tracking 
+* Workday portal integration
+* Job marketing with social media integration
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Manager - 
+* Raise a request
+* Job title, job description, job grade, File attachment, Description, No of years of experience
+* Tags for the skills (resume tags)
+* Request lands in the HR screen to accept/cancel
+* Save for later
+* Feedback form (Description, Rating format[communication, tech, etc.], standard question[current status], salary expectation)
+* Request for one more interview 
+
+

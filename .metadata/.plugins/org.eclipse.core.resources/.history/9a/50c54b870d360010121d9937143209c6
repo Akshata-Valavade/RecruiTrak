@@ -1,0 +1,53 @@
+package com.arrow.gc.recruitrak.service.impl;import java.util.Set;
+import java.util.stream.Collectors;
+import org.modelmapper.ModelMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import com.arrow.gc.recruitrak.dao.ArtUserDao;
+import com.arrow.gc.recruitrak.entity.ArtUserEntity;
+import com.arrow.gc.recruitrak.model.ArtUser;
+import com.arrow.gc.recruitrak.model.ArtUserRole;
+import com.arrow.gc.recruitrak.service.ArtUserService;
+
+
+@Service
+public class ArtUserServiceImpl implements ArtUserService{
+
+	@Autowired
+	private ArtUserDao artUserDao;
+	
+	@Autowired
+	private ModelMapper modelMapper;
+	
+
+	@Override
+	public boolean authenticate(String globalId, String Password) {
+		return artUserDao.existsByGlobalIdAndPassword(globalId, Password);	
+	
+	}
+
+	@Override
+	
+	public ArtUser findUserByGlobalId(String globalId) {
+        ArtUserEntity userEntity = artUserDao.findByGlobalId(globalId);
+        Set<ArtUserRole> userRoles = userEntity.getUserRoles().stream()
+                .map(roleEntity -> {
+                    ArtUserRole role = modelMapper.map(roleEntity, ArtUserRole.class);
+                    role.setRoleName(roleEntity.getRoleName());
+                    return role;
+                })
+                .collect(Collectors.toSet());
+        ArtUser artUserInfo = modelMapper.map(userEntity, ArtUser.class);
+        artUserInfo.setEmailId(userEntity.getEmailId());
+        artUserInfo.setFirstName(userEntity.getFirstName());
+        artUserInfo.setLastName(userEntity.getLastName());
+        artUserInfo.setArtUserRole(userRoles);
+
+        return artUserInfo;
+    }  
+	
+	public Long getDepartmentIdByGlobalId(String globalId) {
+        return artUserDao.findDepartmentIdByGlobalId(globalId);
+    }
+	      
+}

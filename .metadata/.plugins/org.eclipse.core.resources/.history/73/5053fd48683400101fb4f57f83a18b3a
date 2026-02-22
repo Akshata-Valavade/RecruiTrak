@@ -1,0 +1,28 @@
+package com.arrow.gc.recruitrak.controller;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+
+import com.arrow.gc.recruitrak.model.Rounds;
+import com.arrow.gc.recruitrak.service.RoundsService;
+
+public class RoundsController {
+	
+	@Autowired
+
+    private RoundsService roundsService;
+
+    @PostMapping
+
+    public ResponseEntity<String> saveRounds(@RequestBody Rounds rounds) {
+        try {
+            roundsService.saveRounds(rounds.getRequestId(), rounds.getRounds());
+            return ResponseEntity.ok("Rounds saved successfully.");
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body("Error saving rounds: " + e.getMessage());
+        }
+    }
+
+}

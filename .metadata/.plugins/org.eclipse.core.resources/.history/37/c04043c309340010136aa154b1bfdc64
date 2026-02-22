@@ -1,0 +1,41 @@
+package com.arrow.gc.recruitrak.service;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.springframework.data.domain.Page;
+import org.springframework.web.multipart.MultipartFile;
+
+import com.arrow.gc.recruitrak.entity.ArtJobRequestEntity;
+import com.arrow.gc.recruitrak.model.ArtJobRequest;
+import com.arrow.gc.recruitrak.model.Attachments;
+
+public interface ArtJobRequestService {
+
+	int save(ArtJobRequest artJobRequest, MultipartFile jobDescriptionFile, String globalId);
+
+	
+	Page<ArtJobRequestEntity> getJobRequestsByGlobalId(String globalId, int pageSize, int pageNumber);
+
+	Optional<ArtJobRequestEntity> updateStatus(Long requestId, String status,String globalId);
+
+
+
+	Page<ArtJobRequestEntity> getAllJobRequests(int pageSize, int pageNumber);
+
+
+	Attachments downloadAttachment(Long requestId) throws FileNotFoundException, IOException, NoSuchAlgorithmException;
+
+
+	Optional<Map<String, Object>> getJobRequestById(Long requestId);
+
+
+	boolean updateJobRequest(Long requestId, ArtJobRequest updatedJobRequest, MultipartFile jobDescriptionFile,
+			String globalId);
+
+    
+}

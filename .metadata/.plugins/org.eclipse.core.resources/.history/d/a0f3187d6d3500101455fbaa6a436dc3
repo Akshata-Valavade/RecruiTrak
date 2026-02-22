@@ -1,0 +1,371 @@
+
+package com.arrow.gc.recruitrak.controller;
+
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.data.domain.Page;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import com.arrow.gc.recruitrak.constants.Constants;
+import com.arrow.gc.recruitrak.constants.RequestEndpoints;
+import com.arrow.gc.recruitrak.entity.ArtJobRequestEntity;
+import com.arrow.gc.recruitrak.entity.ArtUserRoleEntity;
+import com.arrow.gc.recruitrak.model.ArtJobRequest;
+import com.arrow.gc.recruitrak.model.Attachments;
+import com.arrow.gc.recruitrak.model.SkillsToCheckModel;
+import com.arrow.gc.recruitrak.model.SuggestedPanel;
+import com.arrow.gc.recruitrak.response.Response;
+import com.arrow.gc.recruitrak.service.ArtJobRequestService;
+import com.arrow.gc.recruitrak.service.ArtUserRoleService;
+import com.arrow.gc.recruitrak.service.RoundsService;
+import com.arrow.gc.recruitrak.service.SkillsToCheckService;
+import com.arrow.gc.recruitrak.service.SuggestedPanelService;
+import com.arrow.gc.recruitrak.util.SessionManager;
+
+@RestController
+
+public class ArtJobRequestController {
+
+    private static final Logger logger = LoggerFactory.getLogger(ArtJobRequestController.class);
+
+    @Value("${file.attachment.path}")
+    private String fileAttachmentPath;
+
+    private final ArtJobRequestService artJobRequestService;
+    private final ArtUserRoleService artUserRoleService;
+    private final RoundsService roundsService;
+    private final SkillsToCheckService skillsToCheckService;
+    private final SuggestedPanelService suggestedPanelService;
+
+    @Autowired
+
+    public ArtJobRequestController(ArtJobRequestService artJobRequestService, ArtUserRoleService artUserRoleService,RoundsService roundsService,SkillsToCheckService skillsToCheckService,SuggestedPanelService suggestedPanelService) {
+        this.artJobRequestService = artJobRequestService;
+        this.artUserRoleService = artUserRoleService;
+        this.roundsService = roundsService;
+        this.skillsToCheckService = skillsToCheckService;
+        this.suggestedPanelService = suggestedPanelService;
+    }
+
+    /**
+     * Create a new Job Request.
+     */
+
+
+@PostMapping(value = RequestEndpoints.JOB_REQUEST, consumes = "multipart/form-data", produces = MediaType.APPLICATION_JSON_VALUE)
+public ResponseEntity<Response> createJobRequest(
+        @RequestPart("artJobRequest") ArtJobRequest artJobRequest, // Explicitly map the part name
+
+        @RequestPart(value = "jobDescriptionFile", required = false) MultipartFile jobDescriptionFile,
+        @RequestPart("rounds") List<String> rounds,
+        @RequestPart("emailIds") List<String> emailIds,
+        @RequestPart("primarySkills") List<String> primarySkills,
+        @RequestPart("secondarySkills") List<String> secondarySkills,
+        @RequestHeader("Authorization") String token) {
+
+    Response response = new Response();
+    try {
+        // Validate the token
+
+        String globalId = SessionManager.getUserByToken(token);
+        if (globalId == null) {
+            response.setStatus(Constants.FAILURE);
+            response.setMessage("Unauthorized access. Please check your credentials.");
+            return new ResponseEntity<>(response, HttpStatus.UNAUTHORIZED);
+        }
+
+        // Save the job request
+
+        Long requestId = artJobRequestService.save(artJobRequest, jobDescriptionFile, globalId);
+
+        // Save rounds, skills, and panel members
+
+        roundsService.saveRounds(requestId, rounds);
+        suggestedPanelService.savePanelMembers(requestId, new SuggestedPanel(String.join(",", emailIds)));
+        skillsToCheckService.saveSkillsToCheck(requestId, new SkillsToCheckModel(
+                String.join(",", primarySkills),
+                String.join(",", secondarySkills)
+        ));
+
+        response.setStatus(Constants.SUCCESS);
+        response.setMessage("Job request saved successfully.");
+        response.setData(requestId);
+        return ResponseEntity.ok(response);
+
+    } catch (Exception ex) {
+        logger.error("Exception in createJobRequest", ex);
+        response.setStatus(Constants.FAILURE);
+        response.setMessage("An unexpected error occurred while saving the job request. Please try again.");
+        return new ResponseEntity<>(response, HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+}
+
+
+    /**
+     * Get Job Requests with Pagination.
+     */
+
+@GetMapping("/job-requests/{pageNumber}/{pageSize}")
+public ResponseEntity<Response> getJobRequests(
+        @RequestHeader("Authorization") String token,
+        @PathVariable int pageNumber,
+        @PathVariable int pageSize) {
+
+    Response response = new Response();
+    try {
+        String globalId = SessionManager.getUserByToken(token);
+        System.out.println(globalId);
+        if (globalId == null) {
+            response.setStatus(Constants.FAILURE);
+            response.setMessage("Unauthorized access. Please check your credentials.");
+            return new ResponseEntity<>(response, HttpStatus.UNAUTHORIZED);
+        }
+
+        List<ArtUserRoleEntity> userRoles = artUserRoleService.getRolesByGlobalId(globalId);
+        boolean isHR = userRoles.stream().anyMatch(role -> "HR".equalsIgnoreCase(role.getRoleName()));
+        boolean isManager = userRoles.stream().anyMatch(role -> "Manager".equalsIgnoreCase(role.getRoleName()));
+
+        Page<ArtJobRequestEntity> page;
+        if (isHR) {
+            page = artJobRequestService.getAllJobRequests(pageSize, pageNumber);
+        } else if (isManager) {
+            page = artJobRequestService.getJobRequestsByGlobalId(globalId, pageSize, pageNumber);
+        } else {
+            response.setStatus(Constants.FAILURE);
+            response.setMessage("Access denied. You do not have permission to view job requests.");
+            return new ResponseEntity<>(response, HttpStatus.FORBIDDEN);
+        }
+
+        // Encapsulate job requests, total records, and total pages into a single object
+
+        Map<String, Object> data = Map.of(
+            "jobRequests", page.getContent(),
+            "totalRecords", page.getTotalElements(),
+            "totalPages", page.getTotalPages()
+        );
+
+        response.setStatus(Constants.SUCCESS);
+        response.setData(data); // Set data as the encapsulated object
+
+        response.setMessage("Job requests fetched successfully.");
+        return ResponseEntity.ok(response);
+
+    } catch (Exception ex) {
+        logger.error("Exception in getJobRequests", ex);
+        response.setStatus(Constants.FAILURE);
+        response.setMessage("An error occurred while fetching job requests. Please try again.");
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+    }
+}
+
+
+
+
+    /**
+     * Get a Job Request by ID.
+     */
+
+
+@GetMapping("job-request/{requestId}")
+public ResponseEntity<?> getJobRequestById(@RequestHeader("Authorization") String token, @PathVariable Long requestId) {
+    try {
+        logger.debug("Token received: {}", token);
+        String globalId = SessionManager.getUserByToken(token);
+
+        if (globalId == null) {
+            logger.warn("Global ID is null for token: {}", token);
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Unauthorized access.");
+        }
+
+        logger.debug("Global ID retrieved: {}", globalId);
+
+        List<String> roles = artUserRoleService.retrieveRolesByGlobalId(globalId);
+        boolean isHR = roles.stream().anyMatch(role -> "HR".equalsIgnoreCase(role));
+        boolean isManager = roles.stream().anyMatch(role -> "Manager".equalsIgnoreCase(role));
+        logger.debug("Roles retrieved: {}", roles);
+
+        Optional<Map<String, Object>> jobRequestOptional = artJobRequestService.getJobRequestById(requestId);
+
+        if (jobRequestOptional.isPresent()) {
+            Map<String, Object> jobRequest = jobRequestOptional.get();
+            logger.debug("Job Request retrieved: {}", jobRequest);
+
+            // Access control: Ensure managers can only access their own requests
+            String global =(String) jobRequest.get("submittedBy");
+            logger.info(globalId);
+            logger.info(global);
+            if (isManager && !jobRequest.get("submittedBy").equals(globalId)) {
+                logger.warn("Access denied for globalId: {} on requestId: {}", globalId, requestId);
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied.");
+            }
+
+            logger.info("Access granted for globalId: {} on requestId: {}", globalId, requestId);
+            return ResponseEntity.ok(jobRequest);
+        } else {
+            logger.warn("Job request not found for requestId: {}", requestId);
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Job request not found.");
+        }
+    } catch (Exception ex) {
+        logger.error("Error fetching job request by ID", ex);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body("An error occurred while fetching the job request. Please try again.");
+    }
+}
+
+
+
+    /**
+     * Download Job Request Attachment.
+     */
+    @GetMapping("/job-request/download/{requestId}")
+    public ResponseEntity<InputStreamResource> downloadFile(@PathVariable Long requestId) {
+        logger.info("Starting file download for requestId: {}", requestId);
+
+        try {
+            Attachments attachments = artJobRequestService.downloadAttachment(requestId);
+
+            if (attachments == null || Constants.FAILURE.equals(attachments.getFileName())) {
+                logger.error("File not found for requestId: {}", requestId);
+                return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+            }
+
+            HttpHeaders headers = new HttpHeaders();
+            String fileName = attachments.getFileName();
+            String encodedFileName = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20");
+
+            headers.add(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"; filename*=UTF-8''" + encodedFileName);
+            headers.setContentType(MediaType.parseMediaType(attachments.getMimeType()));
+            headers.setContentLength(attachments.getFileContent().available());
+            headers.add("Access-Control-Expose-Headers", "Content-Disposition");
+
+            return ResponseEntity.ok()
+                    .headers(headers)
+                    .body(new InputStreamResource(attachments.getFileContent()));
+
+        } catch (IOException | NoSuchAlgorithmException e) {
+            logger.error("Error while retrieving file for requestId: {}", requestId, e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+        }
+    }
+
+    /**
+     * Update Job Request Status.
+     */
+    @PatchMapping("/job-request/{requestId}/{status}")
+    public ResponseEntity<Response> updateStatus(
+            @PathVariable Long requestId,
+            @PathVariable String status,
+            @RequestHeader("Authorization") String token) {
+
+        Response response = new Response();
+        try {
+            String globalId = SessionManager.getUserByToken(token);
+            if (globalId == null) {
+                response.setStatus(Constants.FAILURE);
+                response.setMessage("Unauthorized access. Please check your credentials.");
+                return new ResponseEntity<>(response, HttpStatus.UNAUTHORIZED);
+            }
+
+            List<String> roles = artUserRoleService.retrieveRolesByGlobalId(globalId);
+            boolean isHR = roles.stream().anyMatch(role -> "HR".equalsIgnoreCase(role));
+
+            if (!isHR) {
+                response.setStatus(Constants.FAILURE);
+                response.setMessage("Access denied. Only HR users can update job request status.");
+                return new ResponseEntity<>(response, HttpStatus.FORBIDDEN);
+            }
+
+            Optional<ArtJobRequestEntity> updatedJobRequest = artJobRequestService.updateStatus(requestId, status, globalId);
+            if (updatedJobRequest.isPresent()) {
+                response.setStatus(Constants.SUCCESS);
+                response.setMessage("Status updated successfully.");
+                return ResponseEntity.ok(response);
+            } else {
+                response.setStatus(Constants.FAILURE);
+                response.setMessage("Job request not found.");
+                return new ResponseEntity<>(response, HttpStatus.NOT_FOUND);
+            }
+
+        } catch (Exception ex) {
+            logger.error("Exception in updateStatus", ex);
+            response.setStatus(Constants.FAILURE);
+            response.setMessage("An error occurred while updating job request status. Please try again.");
+            return new ResponseEntity<>(response, HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+    
+
+/**
+ * Update a Job Request.
+ */
+@PatchMapping("/job-request/update/{requestId}")
+public ResponseEntity<Response> updateJobRequest(
+        @PathVariable Long requestId,
+        @RequestHeader("Authorization") String token,
+        @RequestPart ArtJobRequest updatedJobRequest,
+        @RequestPart(required = false) MultipartFile jobDescriptionFile) {
+
+    Response response = new Response();
+    try {
+        // Validate the user's session/token
+
+        String globalId = SessionManager.getUserByToken(token);
+        if (globalId == null) {
+            response.setStatus(Constants.FAILURE);
+            response.setMessage("Unauthorized access. Please check your credentials.");
+            return new ResponseEntity<>(response, HttpStatus.UNAUTHORIZED);
+        }
+
+        // Call the service to update the job request
+
+        boolean updateSuccessful = artJobRequestService.updateJobRequest(
+                requestId, updatedJobRequest, jobDescriptionFile, globalId);
+
+        if (updateSuccessful) {
+            response.setStatus(Constants.SUCCESS);
+            response.setMessage("Job request updated successfully.");
+            return ResponseEntity.ok(response);
+        } else {
+            response.setStatus(Constants.FAILURE);
+            response.setMessage("Job request not found.");
+            return new ResponseEntity<>(response, HttpStatus.NOT_FOUND);
+        }
+
+    } catch (IllegalArgumentException ex) {
+        logger.error("IllegalArgumentException in updateJobRequest", ex);
+        response.setStatus(Constants.FAILURE);
+        response.setMessage(ex.getMessage());
+        return new ResponseEntity<>(response, HttpStatus.BAD_REQUEST);
+
+    } catch (Exception ex) {
+        logger.error("Exception in updateJobRequest", ex);
+        response.setStatus(Constants.FAILURE);
+        response.setMessage("An error occurred while updating the job request. Please try again.");
+        return new ResponseEntity<>(response, HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+}
+
+
+}

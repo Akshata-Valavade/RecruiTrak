@@ -1,0 +1,28 @@
+package com.arrow.gc.recruitrak.service.impl;
+
+import java.util.List;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import com.arrow.gc.recruitrak.dao.RoundsDao;
+import com.arrow.gc.recruitrak.entity.RoundsEntity;
+import com.arrow.gc.recruitrak.service.RoundsService;
+
+@Service
+public class RoundsServiceImpl implements RoundsService{
+	
+	@Autowired
+
+    private RoundsDao roundsDao;
+
+    public void saveRounds(Long requestId, List<String> rounds) {
+        for (String round : rounds) {
+            RoundsEntity roundEntity = new RoundsEntity();
+            roundEntity.setRequsetId(requestId);
+            roundEntity.setRoundType(round);
+            roundsDao.save(roundEntity);
+        }
+    }
+
+}

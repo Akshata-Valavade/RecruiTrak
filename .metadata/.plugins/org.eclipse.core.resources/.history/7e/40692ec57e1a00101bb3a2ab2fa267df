@@ -1,0 +1,286 @@
+package com.arrow.gc.recruitrak.service.impl;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.hibernate.exception.ConstraintViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import com.arrow.gc.recruitrak.constants.Constants;
+import com.arrow.gc.recruitrak.dao.ArtCandidateDao;
+import com.arrow.gc.recruitrak.dao.ArtJobRequestDao;
+import com.arrow.gc.recruitrak.dao.ArtUserDao;
+import com.arrow.gc.recruitrak.entity.ArtCandidateEntity;
+import com.arrow.gc.recruitrak.entity.ArtJobRequestEntity;
+import com.arrow.gc.recruitrak.entity.ArtUserEntity;
+import com.arrow.gc.recruitrak.model.ArtCandidate;
+import com.arrow.gc.recruitrak.model.Attachments;
+import com.arrow.gc.recruitrak.service.ArtCandidateService;
+import com.arrow.gc.recruitrak.util.DateTimeUtils;
+import com.arrow.gc.recruitrak.util.PaginationUtils;
+
+@Service
+
+public class ArtCandidateServiceImpl implements ArtCandidateService {
+
+    @Value("${resume.file.path}")
+    private String resumeFilePath;
+
+    private final ArtCandidateDao artCandidateDao;
+    private final ArtUserDao artUserDao;
+    private final ArtJobRequestDao artJobRequestDao;
+
+    private static final Logger logger = LoggerFactory.getLogger(ArtCandidateServiceImpl.class);
+
+    public ArtCandidateServiceImpl(ArtCandidateDao artCandidateDao, ArtUserDao artUserDao,ArtJobRequestDao artJobRequestDao) {
+        this.artCandidateDao = artCandidateDao;
+        this.artUserDao = artUserDao;
+        this.artJobRequestDao = artJobRequestDao;
+    }
+
+    @Override
+
+    @Transactional
+
+
+public void save(ArtCandidate artCandidate, MultipartFile resumeFile, String globalId) {
+    if (resumeFile == null || resumeFile.isEmpty()) {
+        throw new IllegalArgumentException("Resume file is required.");
+    }
+
+    try {
+        if (!isValidResumeFile(resumeFile)) {
+            String errorMsg = "Invalid file format. Only PDF, DOC, DOCX, TXT, and RTF files are allowed.";
+            logger.error(errorMsg);
+            throw new IllegalArgumentException(errorMsg);
+        }
+
+        // Generate a temporary path for the resume file
+
+        Long requestId = artCandidate.getRequestId();
+        String tempResumeFilePath = generateTempResumePath(requestId);
+
+        ArtCandidateEntity candidateEntity = new ArtCandidateEntity();
+        candidateEntity.setCandidateName(artCandidate.getCandidateName());
+        candidateEntity.setCandidateEmailId(artCandidate.getCandidateEmailId());
+        candidateEntity.setSkills(artCandidate.getSkills());
+        candidateEntity.setRequestId(requestId);
+        candidateEntity.setExperience(artCandidate.getExperience());
+        candidateEntity.setInterviewStatus("Applied");
+        candidateEntity.setUploadedBy(globalId);
+        candidateEntity.setUpdatedBy(globalId);
+        LocalDateTime currentUtcDateTime = DateTimeUtils.getCurrentUtcDateTime();
+        candidateEntity.setUploadedDate(currentUtcDateTime);
+        candidateEntity.setUpdatedDateTime(currentUtcDateTime);
+        candidateEntity.setResumePath(tempResumeFilePath);
+
+        try {
+            // Save the candidate entity with the temporary resume path
+
+            artCandidateDao.save(candidateEntity);
+        } catch (DataIntegrityViolationException ex) {
+            // Check for unique constraint violation
+
+            if (ex.getCause() instanceof ConstraintViolationException) {
+                String errorMessage = "Candidate already exists with this email ID.";
+                logger.error(errorMessage);
+                throw new IllegalArgumentException(errorMessage);
+            }
+            throw ex; // Re-throw other exceptions
+
+        }
+
+        Long candidateId = candidateEntity.getCandidateId();
+
+        // Save the actual resume file and update the path
+
+        String actualResumeFilePath = saveResumeFile(resumeFile, requestId, candidateId);
+        candidateEntity.setResumePath(actualResumeFilePath);
+
+        // Save the updated candidate entity with the actual resume path
+
+        artCandidateDao.save(candidateEntity);
+
+        logger.info("Candidate saved successfully with ID: {}", candidateId);
+
+    } catch (IllegalArgumentException e) {
+        logger.error("Error saving candidate: {}", e.getMessage());
+        throw e;
+    } catch (Exception e) {
+        logger.error("Error saving candidate: {}", e.getMessage());
+        throw new RuntimeException("Failed to save candidate", e);
+    }
+}
+
+
+    private String generateTempResumePath(Long requestId) {
+        return resumeFilePath + File.separator + requestId + File.separator + "temp_resume";
+    }
+
+    private String saveResumeFile(MultipartFile resumeFile, Long requestId, Long candidateId) {
+        logger.info("Saving resume for candidate ID: {}", candidateId);
+
+        String directory = resumeFilePath + File.separator + requestId + File.separator + candidateId;
+        String fileName = resumeFile.getOriginalFilename();
+
+        try {
+            Path dirPath = Paths.get(directory);
+            if (!Files.exists(dirPath)) {
+                Files.createDirectories(dirPath);
+            }
+
+            Path filePath = dirPath.resolve(fileName);
+            resumeFile.transferTo(filePath.toFile());
+            return filePath.toString();
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to store file", e);
+        }
+    }
+
+    private boolean isValidResumeFile(MultipartFile resumeFile) {
+        String[] allowedExtensions = {"pdf", "doc", "docx", "txt", "rtf"};
+        String fileName = resumeFile.getOriginalFilename();
+        logger.debug("File name: {}", fileName);
+        if (fileName != null && fileName.contains(".")) {
+            String fileExtension = fileName.substring(fileName.lastIndexOf(".") + 1).toLowerCase();
+            logger.debug("File extension: {}", fileExtension);
+            return Arrays.asList(allowedExtensions).contains(fileExtension);
+        }
+        return false;
+    }
+
+    @Override
+
+    @Transactional(readOnly = true)
+    public Page<ArtCandidateEntity> getAllCandidates(int pageSize, int pageNumber) {
+        logger.debug("Fetching all candidates with pageSize: {}, pageNumber: {}", pageSize, pageNumber);
+        Pageable pageable = PaginationUtils.createPageable(pageSize, pageNumber, "uploadedDate");
+        Page<ArtCandidateEntity> page = artCandidateDao.findAll(pageable);
+        return page;
+    }
+
+    @Override
+
+    @Transactional(readOnly = true)
+    public Optional<Map<String, Object>> getCandidateWithUserDetailsById(Long candidateId) {
+        logger.debug("Fetching candidate with ID: {}", candidateId);
+        try {
+            Optional<ArtCandidateEntity> candidateOptional = artCandidateDao.findById(candidateId);
+
+            if (candidateOptional.isPresent()) {
+                ArtCandidateEntity candidate = candidateOptional.get();
+                Optional<ArtUserEntity> userOptional = artUserDao.findUserByGlobalId(candidate.getUploadedBy());
+                String uploadedByName = userOptional.map(user -> user.getFirstName() + " " + user.getLastName())
+                                                    .orElse("Unknown User");
+
+                Map<String, Object> responseData = new HashMap<>();
+                responseData.put("candidateId", candidate.getCandidateId());
+                responseData.put("candidateName", candidate.getCandidateName());
+                responseData.put("emailId", candidate.getCandidateEmailId());
+                responseData.put("skills", candidate.getSkills());
+                responseData.put("requestId", candidate.getRequestId());
+                responseData.put("uploadedBy", uploadedByName);
+                responseData.put("experience", candidate.getExperience());
+                responseData.put("uploadedDate", candidate.getUploadedDate());
+                responseData.put("interviewStatus", candidate.getInterviewStatus());
+
+                return Optional.of(responseData);
+            }
+
+            return Optional.empty();
+        } catch (Exception e) {
+            logger.error("Error fetching candidate with ID: {}", candidateId, e);
+            throw new RuntimeException("Failed to fetch candidate with ID: " + candidateId, e);
+        }
+    }
+
+    @Override
+
+    public Attachments downloadAttachment(Long candidateId) throws IOException {
+        Optional<ArtCandidateEntity> optionalArtCandidateEntity = artCandidateDao.findById(candidateId);
+        Attachments attachments = new Attachments();
+
+        if (optionalArtCandidateEntity.isPresent()) {
+            ArtCandidateEntity artCandidateEntity = optionalArtCandidateEntity.get();
+            if (artCandidateEntity.getResumePath() != null) {
+                File file = new File(artCandidateEntity.getResumePath());
+                if (file.exists()) {
+                    try (InputStream inputStream = new FileInputStream(file)) {
+                        byte[] fileBytes = inputStream.readAllBytes();
+                        ByteArrayInputStream arrayInputStream = new ByteArrayInputStream(fileBytes);
+
+                        String mimeType = Files.probeContentType(file.toPath());
+                        attachments.setFileName(file.getName());
+                        attachments.setFileContent(arrayInputStream);
+                        attachments.setMimeType(mimeType);
+                    }
+                } else {
+                    attachments.setFileName(Constants.FAILURE);
+                    attachments.setFileContent(null);
+                }
+            } else {
+                attachments.setFileName(Constants.FAILURE);
+                attachments.setFileContent(null);
+            }
+        } else {
+            attachments.setFileName(Constants.FAILURE);
+            attachments.setFileContent(null);
+        }
+
+        return attachments;
+    }
+    
+    @Transactional(readOnly = true)
+    public Page<ArtCandidateEntity> getCandidatesByRequestId(Long requestId, int pageSize, int pageNumber) {
+        Pageable pageable = PaginationUtils.createPageable(pageSize, pageNumber, "uploadedDate");
+        Page<ArtCandidateEntity> page = artCandidateDao.findByRequestId(requestId, pageable);
+        return page;
+    }
+
+    @Override
+
+    public Optional<ArtCandidateEntity> updateStatus(Long candidateId, String status, String globalId) {
+        Optional<ArtCandidateEntity> candidateOptional = artCandidateDao.findById(candidateId);
+        
+        
+        if (candidateOptional.isPresent()) {
+            ArtCandidateEntity candidate = candidateOptional.get();
+            Long requestId = candidate.getRequestId();
+            Optional<ArtJobRequestEntity> optionalArtJobRequestEntity = artJobRequestDao.findById(requestId);
+            ArtJobRequestEntity request = optionalArtJobRequestEntity.get();
+            logger.info(globalId);
+            logger.info(request.getSubmittedBy());
+            logger.info(status);
+            
+            if("Shortlisted".equals(status)) {
+            	    candidate.setInterviewStatus(status);
+            	    candidate.setUpdatedBy(globalId);
+            	    candidate.setUpdatedDateTime(DateTimeUtils.getCurrentUtcDateTime());
+            	    artCandidateDao.save(candidate);
+            	    return Optional.of(candidate);
+            }
+            
+        }
+        return Optional.empty();
+    }
+}

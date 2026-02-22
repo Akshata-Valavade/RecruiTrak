@@ -1,0 +1,93 @@
+art-users:
+1.art_id(PRIMARY KEY)
+2. global_id 
+3. email_id
+4. password
+5. role_id (FOREIGN KEY)
+6. first_name
+7. last_name
+linked to jobrequest, interview and feedback
+art-user-roles:
+1. role_id (PRIMARY KEY)
+2. role_name
+3. global_id
+linked to users
+ 
+art_job_request:
+1. request_id(primary key)
+2. job_title
+3. job_grade
+4. job_description
+5. file_attachment_path
+6. years_of_experience
+7. required_skills 
+8. status
+9. submitted_by
+10. submission_date
+11. updated_by
+12. updated_date_time
+ 
+linked to interview
+ 
+
+art-suggest-panel:
+1. global_id(panel member)
+2. request_id
+ 
+art_candidate
+1.candidate_id(primary key)
+2.candidate_first_name
+3.candidate_last_name 
+4.candidate_email_id
+5.resume_path
+6.skills
+7.interview_status(Applied, shortlist, offered)
+8. request_id
+9. uploaded_by
+10. uploaded_date
+11. updated_by
+12. updated_date_time
+ 
+ 
+linked to interview and feedback
+ 
+
+art-interview:
+1. interview_id
+2. Candidate_id
+2. request_id
+3. scheduled_date_time
+4. meeting_link
+5. panel_id
+6. status(scheduled, in-progress, interviewed)
+7. created_by
+9. created_date_time
+10. updated_by
+11. updated_date_time
+ 
+linked to jobrequest, suggest_ip candidate and feedback
+ 
+art-feedback:
+1. feedback_id
+2. panel_member_id
+3. interview_date
+4. feedback_description
+5. communication_ratings
+6. technical_ratings
+7. status(boolean)
+8. feedback_date
+9. created_by
+10. created_date
+11. updated_by
+12. updated_date_time
+ 
+8.job_request_id
+9.candidate_id 
+1o.interview_id
+linked to interview, user and candidate
+ 
+art_comments
+1. request_id
+2. comments
+3. comments_by
+4. comment_date
